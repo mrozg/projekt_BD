@@ -109,7 +109,7 @@ JOIN polisa p ON u.id_uczestnika = p.id_uczestnika
 JOIN ubezp ub ON p.id_ubezpieczenia = ub.id_ubezpieczenia 
 JOIN wyjazd w ON u.id_wyjazdu = w.id_wyjazdu;
 
--- Lista kontaktowa (wszystkie maile)
+-- Lista kontaktowa (wszystkie maile) -------
 SELECT email, 'krajowy' AS typ 
 FROM dane_kont_pl
 UNION 
@@ -178,3 +178,110 @@ FROM panstwo
 MINUS 
 SELECT kod_iso2
 FROM glowny;
+
+----------------------------------------------------------
+
+-- Dashboard kompletności wyjazdu (zestawienie uczestników i czy mają daną rzecz)
+SELECT d.imie, d.nazwisko, u.id_wyjazdu,
+	CASE 
+		WHEN COUNT(p.id_ubezpieczenia) > 0 THEN 'Tak'
+		ELSE 'Nie'
+	END AS czy_ma_ubezpieczenie,
+	CASE 
+		WHEN COUNT(prz.id_transportu) > 0 THEN 'Tak'
+		ELSE 'Nie'
+	END AS czy_ma_transport,
+	CASE 
+		WHEN COUNT(w.id_wyplaty) > 0 THEN 'Tak'
+		ELSE 'Nie'
+		END AS czy_ma_wyplate,
+	CASE 
+		WHEN COUNT(z.id_zmiany) > 0 THEN 'Tak'
+		ELSE 'Nie'
+	END AS czy_przedluzal_wyjazd
+FROM uczestnik u
+JOIN osoba o ON u.id_osoby = o.id_osoby
+JOIN dane_osb d ON o.pesel = d.pesel 
+LEFT JOIN polisa p ON u.id_uczestnika = p.id_uczestnika 
+LEFT JOIN przewoz prz ON u.id_uczestnika = prz.id_uczestnika 
+LEFT JOIN wyplata w ON u.id_uczestnika = w.id_uczestnika 
+LEFT JOIN zmiana z ON u.id_uczestnika = z.id_uczestnika 
+GROUP BY u.id_uczestnika, d.imie, d.nazwisko, u.id_wyjazdu 
+ORDER BY u.id_wyjazdu, d.nazwisko, d.imie;
+	
+-- Wszystkie osoby z ich rolą i szczegółami (dla stud: kierunek, dla dr: dyscyplina, dla prac: stopien naukowy)
+SELECT o.id_osoby, d.imie, d.nazwisko,
+	CASE 
+		WHEN s.id_osoby IS NOT NULL THEN 'Student'
+		WHEN dr.id_osoby IS NOT NULL THEN 'Doktorant'
+		WHEN p.id_osoby IS NOT NULL THEN 'Pracownik'
+		ELSE 'Inna rola'
+	END AS Rola,
+	COALESCE(
+		k.kierunek,
+		dys.dyscyplina,
+		a.stopien_naukowy,
+		CASE 
+			WHEN p.id_osoby IS NOT NULL THEN 'Brak stopnia'
+			ELSE NULL 
+		END) AS Szczegoly
+FROM osoba o
+JOIN dane_osb d ON o.pesel = d.pesel 
+LEFT JOIN stud s ON o.id_osoby = s.id_osoby 
+LEFT JOIN rok_stud r ON s.id_roku = r.id_roku 
+LEFT JOIN kierunki k ON r.id_kierunku = k.id_kierunku 
+LEFT JOIN dr ON o.id_osoby = dr.id_osoby 
+LEFT JOIN phd ON dr.nr_legitymacji = phd.nr_legitymacji 
+LEFT JOIN dyscyp dys ON phd.id_dyscypliny = dys.id_dyscypliny 
+LEFT JOIN prac p ON o.id_osoby = p.id_osoby 
+LEFT JOIN akta a ON p.nr_akt = a.nr_akt 
+ORDER BY o.id_osoby;
+
+-- Długość wyjazdów z rankingiem
+SELECT w.id_wyjazdu, w.data_od, w.data_do,
+	(w.data_do - w.data_od) AS dlugosc_dni,
+	RANK() OVER (
+		ORDER BY (w.data_do - w.data_od) DESC 
+	) AS ranking_od_najdluzszego,
+	AVG(w.data_do - w.data_od) OVER () AS srednia_dlugosc,
+	(w.data_do - w.data_od) - AVG(w.data_do - w.data_od) OVER () AS roznica_od_sredniej
+FROM wyjazd w 
+ORDER BY 5, 1;
+
+-- Statystyka wyjazdów według płci
+SELECT d.imie, d.nazwisko, 
+	CASE 
+		WHEN MOD(CAST(SUBSTR(d.pesel, 10, 1) AS INTEGER), 2) = 0 THEN 'Kobieta'
+		ELSE 'Mężczyzna'
+	END AS plec,
+	COUNT(u.id_wyjazdu) AS liczba_wyjazdow
+FROM dane_osb d
+JOIN osoba o ON d.pesel = o.pesel 
+JOIN uczestnik u ON o.id_osoby = u.id_osoby
+GROUP BY d.imie, d.nazwisko,
+	CASE 
+		WHEN MOD(CAST(SUBSTR(d.pesel, 10, 1) AS INTEGER), 2) = 0 THEN 'Kobieta'
+		ELSE 'Mężczyzna'
+	END;
+
+-- Podział kont według domeny email
+SELECT typ, 
+	SUBSTR(email, INSTR(email, '@') + 1) AS domena,
+	CASE SUBSTR(email, INSTR(email, '@') + 1)
+		WHEN 'stud.wsrh.edu.pl' THEN 'Studencki'
+		WHEN 'dok.wsrh.edu.pl' THEN 'Doktorancki'
+		WHEN 'wsrh.edu.pl' THEN 'Pracowniczy/jednostki'
+		ELSE 'Inny'
+	END AS rodzaj,
+	COUNT(*) AS liczba_kont
+FROM (
+	SELECT email, 'krajowy' AS typ 
+	FROM dane_kont_pl
+	UNION ALL 
+	SELECT email, 'zagraniczny' AS typ 
+	FROM dane_kont_za
+)
+GROUP BY typ, 
+	SUBSTR(email, INSTR(email, '@') + 1)
+ORDER BY 1,4 DESC;
+	
