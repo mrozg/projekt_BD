@@ -1,3 +1,5 @@
+-- Kwerendy w oparciu o algebrę relacyjną
+
 -- 1. Lista studentów na wyjazdach z kierunkiem i krajem docelowym
 SELECT d.imie, d.nazwisko, s.nr_indeksu, k.kierunek, p.nazwa_panstwa, w.data_od, w.data_do
 FROM osoba o
@@ -10,34 +12,12 @@ JOIN wyjazd w ON u.id_wyjazdu = w.id_wyjazdu
 JOIN glowny g ON w.id_wyjazdu = g.id_wyjazdu 
 JOIN panstwo p ON g.kod_iso2 = p.kod_iso2;
 
--- 2.  Raport finansowy (wypłaty, zaliczki i kwota do dopłaty)
-SELECT d.imie, d.nazwisko, w.kwota, 
-	COALESCE(z.kwota_zaliczki,0) AS zaliczka,
-	w.kwota - COALESCE(z.kwota_zaliczki,0) AS kwota_do_doplaty,
-	w.waluta
-FROM osoba o
-JOIN dane_osb d ON o.pesel = d.pesel
-JOIN uczestnik u ON o.id_osoby = u.id_osoby 
-JOIN wyplata w ON u.id_uczestnika = w.id_uczestnika 
-LEFT JOIN zal z ON w.id_wyplaty = z.id_wyplaty;
-
--- 3. Historia przedłużeń wyjazdów
-SELECT d.imie, d.nazwisko, w.data_do AS pierwotna_data_powrotu,
-	MAX(z.nowa_data) AS ostateczna_data,
-	COUNT(z.id_zmiany) AS liczba_zmian
-FROM osoba o
-JOIN dane_osb d ON o.pesel = d.pesel 
-JOIN uczestnik u ON o.id_osoby = u.id_osoby 
-JOIN wyjazd w ON u.id_wyjazdu = w.id_wyjazdu 
-JOIN zmiana z ON u.id_uczestnika = z.id_uczestnika
-GROUP BY u.id_uczestnika, d.imie, d.nazwisko, w.data_do;
-
--- 4. Państwa, do których odbyły się wyjazdy i jednocześnie mają miasto w bazie
+-- 2. Państwa, do których odbyły się wyjazdy i jednocześnie mają miasto w bazie
 SELECT kod_iso2 FROM glowny 
 INTERSECT  
 SELECT kod_iso2 FROM miasto_za;
 
--- 5. Wyjazd, który obejmuje państwa wymagające wize
+-- 3. Wyjazd, który obejmuje państwa wymagające wize
 SELECT w.id_wyjazdu, w.data_od, w.data_do
 FROM wyjazd w 
 WHERE NOT EXISTS (
@@ -50,25 +30,7 @@ WHERE NOT EXISTS (
 			WHERE g.id_wyjazdu = w.id_wyjazdu 
 				AND g.kod_iso2 = p.kod_iso2));
 
--- 6. Najpopularniejsze kraje (odwiedzone wiecej niż raz)
-SELECT p.nazwa_panstwa, COUNT(g.id_wyjazdu) AS liczba_wyjazdow
-FROM panstwo p
-JOIN glowny g ON p.kod_iso2 = g.kod_iso2 
-GROUP BY p.kod_iso2, p.nazwa_panstwa 
-HAVING COUNT(g.id_wyjazdu) > 1
-ORDER BY 2 DESC;
-
--- 7. Statystyki czasu trwania wyjazdów (podział na rok)
-SELECT 
-	EXTRACT(YEAR FROM data_od) AS rok,
-	ROUND(AVG(data_do - data_od),2) AS sredni_czas_dni,
-	MIN(data_do - data_od) AS najkrotszy_wyjazd,
-	MAX(data_do - data_od) AS najdluzszy_wyjazd
-FROM wyjazd
-GROUP BY EXTRACT(YEAR FROM data_od)
-ORDER BY 1;
-
--- 8. Osoby, które nigdy nie były na wyjeździe
+-- 4. Osoby, które nigdy nie były na wyjeździe
 SELECT o.id_osoby, d.imie, d.nazwisko 
 FROM osoba o
 JOIN dane_osb d ON o.pesel = d.pesel 
@@ -78,7 +40,103 @@ FROM uczestnik u
 JOIN osoba o ON u.id_osoby = o.id_osoby
 JOIN dane_osb d ON o.pesel = d.pesel;
 
--- 9. Dashboard kompletności wyjazdu (zestawienie uczestników i czy mają daną rzecz)
+-- 5. Lista kontaktowa (wszystkie maile)
+SELECT email, 'krajowy' AS typ 
+FROM dane_kont_pl
+UNION 
+SELECT email, 'zagraniczny' AS typ 
+FROM dane_kont_za;
+
+-- 6. Państwa, do których nikt nie wyjechał
+SELECT kod_iso2
+FROM panstwo 
+MINUS 
+SELECT kod_iso2
+FROM glowny;
+
+-- 7. Wyjazdy do krajów wymagających wizy
+SELECT d.imie, d.nazwisko, k.email, p.nazwa_panstwa, w.data_od, w.data_do
+FROM osoba o
+JOIN dane_osb d ON o.pesel = d.pesel 
+JOIN dane_kont_pl k ON o.id_kontakt_pl = k.id_kontakt_pl 
+JOIN uczestnik u ON o.id_osoby = u.id_osoby 
+JOIN wyjazd w ON u.id_wyjazdu = w.id_wyjazdu 
+JOIN glowny g ON w.id_wyjazdu = g.id_wyjazdu 
+JOIN panstwo p ON g.kod_iso2 = p.kod_iso2 
+WHERE p.wymagana_wiza = TRUE;
+
+-- 8. Pracownicy bez stopnia naukowego
+SELECT d.imie, d.nazwisko, a.data_zatrudnienia
+FROM osoba o 
+JOIN dane_osb d ON o.pesel = d.pesel 
+JOIN prac p ON o.id_osoby = p.id_osoby 
+JOIN akta a ON p.nr_akt = a.nr_akt 
+WHERE a.stopien_naukowy IS NULL;
+
+-- 9. Uczelnie partnerskie z umową bilateralną
+SELECT p.nazwa_placowki, m.miasto, pa.nazwa_panstwa, u.kod_erasmus, 
+	d.email, d.telefon
+FROM pla_przy p 
+JOIN uczelnia u ON p.id_placowki = u.id_placowki 
+JOIN dane_kont_za d ON p.id_kontakt_za = d.id_kontakt_za 
+JOIN adr_za a ON d.id_adresu_za = a.id_adresu_za 
+JOIN miasto_za m ON a.id_miasta_za = m.id_miasta_za 
+JOIN panstwo pa ON m.kod_iso2 = pa.kod_iso2
+WHERE u.umowa_bilat = TRUE;
+
+-- 10. Wykaz transportu służbowego (bilety)
+SELECT u.id_uczestnika, d.nr_biletu, d.przewoznik, d.miejsce_odjazdu, d.miejsce_przyjazdu
+FROM uczestnik u
+JOIN przewoz p ON u.id_uczestnika = p.id_uczestnika 
+JOIN tra_slu t ON p.id_transportu = t.id_transportu 
+JOIN bilet b ON t.id_transportu = b.id_transportu 
+JOIN dane_bilet d ON b.nr_biletu = d.nr_biletu;
+
+----------------------------------------------------------------------
+
+-- Dodatkowe kwerendy (wybierające, agregujące)
+
+-- 11.  Raport finansowy (wypłaty, zaliczki i kwota do dopłaty)
+SELECT d.imie, d.nazwisko, w.kwota, 
+	COALESCE(z.kwota_zaliczki,0) AS zaliczka,
+	w.kwota - COALESCE(z.kwota_zaliczki,0) AS kwota_do_doplaty,
+	w.waluta
+FROM osoba o
+JOIN dane_osb d ON o.pesel = d.pesel
+JOIN uczestnik u ON o.id_osoby = u.id_osoby 
+JOIN wyplata w ON u.id_uczestnika = w.id_uczestnika 
+LEFT JOIN zal z ON w.id_wyplaty = z.id_wyplaty;
+
+-- 12. Historia przedłużeń wyjazdów
+SELECT d.imie, d.nazwisko, w.data_do AS pierwotna_data_powrotu,
+	MAX(z.nowa_data) AS ostateczna_data,
+	COUNT(z.id_zmiany) AS liczba_zmian
+FROM osoba o
+JOIN dane_osb d ON o.pesel = d.pesel 
+JOIN uczestnik u ON o.id_osoby = u.id_osoby 
+JOIN wyjazd w ON u.id_wyjazdu = w.id_wyjazdu 
+JOIN zmiana z ON u.id_uczestnika = z.id_uczestnika
+GROUP BY u.id_uczestnika, d.imie, d.nazwisko, w.data_do;
+
+-- 13. Najpopularniejsze kraje (odwiedzone wiecej niż raz)
+SELECT p.nazwa_panstwa, COUNT(g.id_wyjazdu) AS liczba_wyjazdow
+FROM panstwo p
+JOIN glowny g ON p.kod_iso2 = g.kod_iso2 
+GROUP BY p.kod_iso2, p.nazwa_panstwa 
+HAVING COUNT(g.id_wyjazdu) > 1
+ORDER BY 2 DESC;
+
+-- 14. Statystyki czasu trwania wyjazdów (podział na rok)
+SELECT 
+	EXTRACT(YEAR FROM data_od) AS rok,
+	ROUND(AVG(data_do - data_od),2) AS sredni_czas_dni,
+	MIN(data_do - data_od) AS najkrotszy_wyjazd,
+	MAX(data_do - data_od) AS najdluzszy_wyjazd
+FROM wyjazd
+GROUP BY EXTRACT(YEAR FROM data_od)
+ORDER BY 1;
+
+-- 15. Dashboard kompletności wyjazdu (zestawienie uczestników i czy mają daną rzecz)
 SELECT d.imie, d.nazwisko, u.id_wyjazdu,
 	CASE 
 		WHEN COUNT(p.id_ubezpieczenia) > 0 THEN 'Tak'
@@ -106,7 +164,7 @@ LEFT JOIN zmiana z ON u.id_uczestnika = z.id_uczestnika
 GROUP BY u.id_uczestnika, d.imie, d.nazwisko, u.id_wyjazdu 
 ORDER BY u.id_wyjazdu, d.nazwisko, d.imie;
 	
--- 10. Wszystkie osoby z ich rolą i szczegółami (dla stud: kierunek, dla dr: dyscyplina, dla prac: stopien naukowy)
+-- 16. Wszystkie osoby z ich rolą i szczegółami (dla stud: kierunek, dla dr: dyscyplina, dla prac: stopien naukowy)
 SELECT o.id_osoby, d.imie, d.nazwisko,
 	CASE 
 		WHEN s.id_osoby IS NOT NULL THEN 'Student'
@@ -134,7 +192,7 @@ LEFT JOIN prac p ON o.id_osoby = p.id_osoby
 LEFT JOIN akta a ON p.nr_akt = a.nr_akt 
 ORDER BY o.id_osoby;
 
--- 11. Statystyka wyjazdów według płci
+-- 17. Statystyka wyjazdów według płci
 SELECT  
 	CASE 
 		WHEN MOD(CAST(SUBSTR(d.pesel, 10, 1) AS INTEGER), 2) = 0 THEN 'Kobieta'
@@ -150,7 +208,7 @@ GROUP BY
 		ELSE 'Mężczyzna'
 	END;
 
--- 12. Podział kont według domeny email
+-- 18. Podział kont według domeny email
 SELECT typ, 
 	SUBSTR(email, INSTR(email, '@') + 1) AS domena,
 	CASE SUBSTR(email, INSTR(email, '@') + 1)
@@ -165,8 +223,7 @@ FROM (
 	FROM dane_kont_pl
 	UNION ALL 
 	SELECT email, 'zagraniczny' AS typ 
-	FROM dane_kont_za
-)
+	FROM dane_kont_za)
 GROUP BY typ, 
 	SUBSTR(email, INSTR(email, '@') + 1)
 ORDER BY 1,4 DESC;
